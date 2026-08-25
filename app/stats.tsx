@@ -14,7 +14,7 @@ import { DonutChart, type DonutSegment } from "../src/components/DonutChart";
 import { Heatmap, type HeatmapCell } from "../src/components/Heatmap";
 import { listPeople, type Person } from "../src/data/people";
 import { listFavorLogs, listFavorEntriesForBalances, type FavorLog } from "../src/data/favors";
-import { listSettlements } from "../src/data/settlements";
+import { listSettlements, type SettlementRecord } from "../src/data/settlements";
 import { computeNetBalances, getAllNetPositions } from "../src/lib/balances";
 import { FAVOR_TYPES, favorTypeLabel } from "../src/lib/favorTypes";
 import { FAVOR_TYPE_COLORS } from "../src/theme/favorTypeColors";
@@ -28,13 +28,13 @@ export default function StatsScreen() {
 
   const [people, setPeople] = useState<Person[]>([]);
   const [logs, setLogs] = useState<FavorLog[]>([]);
-  const [settlementsCount, setSettlementsCount] = useState(0);
+  const [settlementRecords, setSettlementRecords] = useState<SettlementRecord[]>([]);
 
   useFocusEffect(
     useCallback(() => {
       listPeople().then(setPeople);
       listFavorLogs().then(setLogs);
-      listSettlements().then((s) => setSettlementsCount(s.length));
+      listSettlements().then(setSettlementRecords);
     }, [])
   );
 
@@ -93,8 +93,16 @@ export default function StatsScreen() {
   const donutSegments: DonutSegment[] = presentTypes.map((t) => ({ value: countsByType.get(t.id) ?? 0, color: FAVOR_TYPE_COLORS[t.id] }));
 
   // Heatmap — 12 weeks (84 days) of logging activity (favors + settlements).
+  // Counted from realFavors (occurredOn) + settlements (createdAt, one point
+  // per ChainMerge "Simplify" action) — NOT the raw favor_logs table, which
+  // holds three synthetic rows per settlement for balance math and would
+  // triple-count a single Simplify tap as three days of activity.
   const countsByDay = new Map<string, number>();
-  for (const log of logs) countsByDay.set(log.occurredOn, (countsByDay.get(log.occurredOn) ?? 0) + 1);
+  for (const log of realFavors) countsByDay.set(log.occurredOn, (countsByDay.get(log.occurredOn) ?? 0) + 1);
+  for (const s of settlementRecords) {
+    const day = s.createdAt.slice(0, 10);
+    countsByDay.set(day, (countsByDay.get(day) ?? 0) + 1);
+  }
   const today = new Date();
   const heatmapStart = new Date(today.getTime() - 83 * 86_400_000);
   const heatmapCells: HeatmapCell[] = Array.from({ length: 84 }, (_, i) => {
@@ -176,7 +184,7 @@ export default function StatsScreen() {
           <Text style={{ color: theme.colors.inkMuted, ...theme.typography.body }}>No open balances right now — everyone's settled up.</Text>
         )}
         <Text style={{ color: theme.colors.inkMuted, ...theme.typography.body, marginTop: theme.spacing.xs }}>
-          Chains simplified so far: {settlementsCount}.
+          Chains simplified so far: {settlementRecords.length}.
         </Text>
       </Card>
     </ScrollView>

@@ -15,15 +15,25 @@ import { Chip } from "../src/components/Chip";
 import { BalanceRow } from "../src/components/BalanceRow";
 import { ChainMerge } from "../src/components/ChainMerge";
 import { FavorLogRow } from "../src/components/FavorLogRow";
+import { SettlementLogRow } from "../src/components/SettlementLogRow";
 import { LogFavorModal } from "../src/components/LogFavorModal";
 import { SuccessBurst } from "../src/components/SuccessBurst";
 import { listPeople, type Person } from "../src/data/people";
 import { listFavorLogs, listFavorEntriesForBalances, type FavorLog } from "../src/data/favors";
-import { recordSettlementChain } from "../src/data/settlements";
+import { recordSettlementChain, listSettlements, type SettlementRecord } from "../src/data/settlements";
 import { computeNetBalances, getAllNetPositions, type Balance } from "../src/lib/balances";
 import { findSettlementChains, type SettlementChain } from "../src/lib/settlementChains";
 
 type Segment = "home" | "balances" | "history";
+
+// A unified History row — either a real logged favor, or one ChainMerge
+// "Simplify" event. Both are persisted differently under the hood (a
+// settlement writes THREE synthetic favor_logs rows so balance math stays
+// correct, see src/data/settlements.ts) but the user only ever did ONE
+// action, so History must show exactly one card per settlement, not three.
+type HistoryItem =
+  | { id: string; createdAt: string; kind: "favor"; log: FavorLog }
+  | { id: string; createdAt: string; kind: "settlement"; record: SettlementRecord };
 
 export default function LedgerScreen() {
   const theme = useTheme();
@@ -33,6 +43,7 @@ export default function LedgerScreen() {
   const [segment, setSegment] = useState<Segment>("home");
   const [people, setPeople] = useState<Person[]>([]);
   const [logs, setLogs] = useState<FavorLog[]>([]);
+  const [settlements, setSettlements] = useState<SettlementRecord[]>([]);
   const [balances, setBalances] = useState<Balance[]>([]);
   const [logModalVisible, setLogModalVisible] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<string | null>(null);
@@ -41,6 +52,7 @@ export default function LedgerScreen() {
   const load = useCallback(() => {
     listPeople().then(setPeople);
     listFavorLogs().then(setLogs);
+    listSettlements().then(setSettlements);
     listFavorEntriesForBalances().then((entries) => setBalances(computeNetBalances(entries)));
   }, []);
 
@@ -50,7 +62,26 @@ export default function LedgerScreen() {
   const netPositions = useMemo(() => getAllNetPositions(people.map((p) => p.id), balances), [people, balances]);
   const chains = useMemo(() => findSettlementChains(balances), [balances]);
 
-  const filteredLogs = historyFilter ? logs.filter((l) => l.doerId === historyFilter || l.beneficiaryId === historyFilter) : logs;
+  const historyItems: HistoryItem[] = useMemo(() => {
+    const favorItems: HistoryItem[] = logs
+      .filter((l) => l.kind === "favor")
+      .map((l) => ({ id: l.id, createdAt: l.createdAt, kind: "favor" as const, log: l }));
+    const settlementItems: HistoryItem[] = settlements.map((s) => ({
+      id: s.id,
+      createdAt: s.createdAt,
+      kind: "settlement" as const,
+      record: s,
+    }));
+    return [...favorItems, ...settlementItems].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [logs, settlements]);
+
+  const filteredHistory = historyFilter
+    ? historyItems.filter((item) =>
+        item.kind === "favor"
+          ? item.log.doerId === historyFilter || item.log.beneficiaryId === historyFilter
+          : item.record.aId === historyFilter || item.record.bId === historyFilter || item.record.cId === historyFilter
+      )
+    : historyItems;
 
   async function handleSimplify(chain: SettlementChain) {
     const a = personById.get(chain.aId);
@@ -214,26 +245,30 @@ export default function LedgerScreen() {
               </View>
             </ScrollView>
 
-            {filteredLogs.length === 0 ? (
+            {filteredHistory.length === 0 ? (
               <EmptyState title="No favors logged yet" description="Tap Log Favor below to record the first one." />
             ) : (
-              filteredLogs.map((log, i) => {
-                const doer = personById.get(log.doerId);
-                const beneficiary = personById.get(log.beneficiaryId);
-                return (
-                  <Animated.View key={log.id} entering={FadeInDown.delay(staggerDelay(i)).duration(350)}>
+              filteredHistory.map((item, i) => (
+                <Animated.View key={item.id} entering={FadeInDown.delay(staggerDelay(i)).duration(350)}>
+                  {item.kind === "favor" ? (
                     <FavorLogRow
-                      doerName={doer?.name ?? "Someone"}
-                      beneficiaryName={beneficiary?.name ?? "someone"}
-                      favorType={log.favorType}
-                      kind={log.kind}
-                      weight={log.weight}
-                      note={log.note}
-                      occurredOn={log.occurredOn}
+                      doerName={personById.get(item.log.doerId)?.name ?? "Someone"}
+                      beneficiaryName={personById.get(item.log.beneficiaryId)?.name ?? "someone"}
+                      favorType={item.log.favorType}
+                      note={item.log.note}
+                      occurredOn={item.log.occurredOn}
                     />
-                  </Animated.View>
-                );
-              })
+                  ) : (
+                    <SettlementLogRow
+                      aName={personById.get(item.record.aId)?.name ?? "Someone"}
+                      bName={personById.get(item.record.bId)?.name ?? "someone"}
+                      cName={personById.get(item.record.cId)?.name ?? "someone"}
+                      amount={item.record.amount}
+                      createdAt={item.record.createdAt}
+                    />
+                  )}
+                </Animated.View>
+              ))
             )}
           </>
         ) : null}
